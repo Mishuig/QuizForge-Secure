@@ -75,3 +75,14 @@ def test_reset(auth):
     assert auth.is_initialized() is True
     auth.reset_all()
     assert auth.is_initialized() is False
+
+
+def test_smtp_encryption(auth):
+    """Test SMTP password encryption/decryption."""
+    auth.initialize("master123", "admin@test.com", "admin456", "smtp.test.com", 587, "secretpass")
+    # Decrypt with correct master password
+    decrypted = auth.get_smtp_password("master123")
+    assert decrypted == "secretpass"
+    # Wrong master password should fail
+    wrong = auth.get_smtp_password("wrongmaster")
+    assert wrong is None or wrong != "secretpass"

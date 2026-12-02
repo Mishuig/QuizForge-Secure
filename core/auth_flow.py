@@ -14,6 +14,52 @@ from typing import Any
 
 from core.db_schema import get_connection, init_db
 
+# Encryption for SMTP password (reversible)
+try:
+    from cryptography.fernet import Fernet
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    import base64
+    _CRYPTO_AVAILABLE = True
+except ImportError:
+    _CRYPTO_AVAILABLE = False
+
+
+def _derive_key(password: str, salt: bytes) -> bytes:
+    """Derive Fernet key from password."""
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        iterations=100_000,
+    )
+    return base64.urlsafe_b64encode(kdf.derive(password.encode()))
+
+
+def _encrypt_smtp(password: str, master_password: str) -> str:
+    """Encrypt SMTP password. Returns salt:encrypted."""
+    if not _CRYPTO_AVAILABLE:
+        return password  # fallback
+    salt = secrets.token_bytes(16)
+    key = _derive_key(master_password, salt)
+    f = Fernet(key)
+    encrypted = f.encrypt(password.encode())
+    return salt.hex() + ":" + encrypted.decode()
+
+
+def _decrypt_smtp(stored: str, master_password: str) -> str | None:
+    """Decrypt SMTP password."""
+    if not _CRYPTO_AVAILABLE or ":" not in stored:
+        return stored
+    try:
+        salt_hex, encrypted = stored.split(":", 1)
+        salt = bytes.fromhex(salt_hex)
+        key = _derive_key(master_password, salt)
+        f = Fernet(key)
+        return f.decrypt(encrypted.encode()).decode()
+    except Exception:
+        return None
+
 logger = logging.getLogger(__name__)
 
 _ITERATIONS = 200_000
@@ -75,7 +121,7 @@ class AuthFlow:
         now = datetime.now(timezone.utc).isoformat()
         master_hash = _hash_password(master_password, secrets.token_bytes(_SALT_LEN))
         admin_hash = _hash_password(admin_password, secrets.token_bytes(_SALT_LEN))
-        smtp_enc = _hash_password(smtp_password, secrets.token_bytes(_SALT_LEN))
+        smtp_enc = _encrypt_smtp(smtp_password, master_password)
 
         codes = [secrets.token_hex(4).upper() for _ in range(_RECOVERY_COUNT)]
 
@@ -196,6 +242,16 @@ class AuthFlow:
                 "port": row["smtp_port"],
                 "user": row["smtp_user"],
             }
+
+    def get_smtp_password(self, master_password: str) -> str | None:
+        """Decrypt and return SMTP password (requires master password)."""
+        with get_connection(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT smtp_password_encrypted FROM master_config WHERE id = 1"
+            ).fetchone()
+            if not row:
+                return None
+            return _decrypt_smtp(row["smtp_password_encrypted"], master_password)
 
     def create_user(self, email: str, full_name: str = "", created_by: str = "") -> int:
         """Create a user (for tests)."""
