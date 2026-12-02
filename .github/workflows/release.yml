@@ -1,0 +1,33 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get version
+        id: ver
+        run: echo "version=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+
+      - name: Create archive
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          zip -r "QuizForge-Secure-${VERSION}.zip" core/ admin/ README.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: QuizForge Secure ${{ steps.ver.outputs.version }}
+          files: QuizForge-Secure-*.zip
+          generate_release_notes: true
+          draft: false
