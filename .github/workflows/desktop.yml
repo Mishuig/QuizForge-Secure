@@ -24,7 +24,7 @@ jobs:
 
       - name: Build executable
         run: |
-          pyinstaller --name QuizForge-Secure --onefile --windowed --add-data "core;core" admin/main.py
+          pyinstaller --name QuizForge-Secure --onefile --windowed --add-data "core;core" --hidden-import hmac --hidden-import hashlib --hidden-import secrets --hidden-import sqlite3 admin/main.py
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -51,7 +51,7 @@ jobs:
 
       - name: Build executable
         run: |
-          pyinstaller --name QuizForge-Secure --onefile --add-data "core:core" admin/main.py
+          pyinstaller --name QuizForge-Secure --onefile --add-data "core:core" --hidden-import hmac --hidden-import hashlib --hidden-import secrets --hidden-import sqlite3 admin/main.py
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
