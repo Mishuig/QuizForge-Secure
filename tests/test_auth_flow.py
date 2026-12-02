@@ -86,3 +86,14 @@ def test_smtp_encryption(auth):
     # Wrong master password should fail
     wrong = auth.get_smtp_password("wrongmaster")
     assert wrong is None or wrong != "secretpass"
+
+
+def test_otp_rate_limit(auth):
+    """Test OTP rate limiting."""
+    auth.initialize("master123", "admin@test.com", "admin456", "smtp.test.com", 587, "pass")
+    # Send max allowed
+    for i in range(5):
+        auth.send_otp("user@test.com")
+    # Next should fail
+    with pytest.raises(ValueError, match="Забагато"):
+        auth.send_otp("user@test.com")

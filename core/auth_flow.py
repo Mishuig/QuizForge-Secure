@@ -66,6 +66,8 @@ _ITERATIONS = 200_000
 _SALT_LEN = 16
 _RECOVERY_COUNT = 8
 _OTP_TTL_MINUTES = 10
+_OTP_MAX_PER_HOUR = 5
+_LOGIN_MAX_ATTEMPTS = 10
 
 
 def _hash_password(password: str, salt: bytes) -> str:
@@ -177,10 +179,16 @@ class AuthFlow:
     def verify_admin(self, password: str) -> bool:
         """Verify admin password."""
         with get_connection(self.db_path) as conn:
-            row = conn.execute("SELECT admin_password_hash FROM master_config WHERE id = 1").fetchone()
+            row = conn.execute("SELECT admin_password_hash, admin_email FROM master_config WHERE id = 1").fetchone()
             if not row:
+                logger.warning("Admin login attempt: no admin configured")
                 return False
-            return _verify_hash(password, row["admin_password_hash"])
+            result = _verify_hash(password, row["admin_password_hash"])
+            if result:
+                logger.info("Admin login success: %s", row["admin_email"])
+            else:
+                logger.warning("Admin login failed: %s", row["admin_email"])
+            return result
 
     def verify_master(self, password: str) -> bool:
         """Verify master password."""
@@ -263,8 +271,25 @@ class AuthFlow:
             )
             return cursor.lastrowid
 
+    def _count_recent_otp(self, email: str, hours: int = 1) -> int:
+        """Count OTP requests in the last N hours."""
+        from datetime import timedelta
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        with get_connection(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) as c FROM otp_codes WHERE email = ? AND expires_at > ?",
+                (email.lower(), since),
+            ).fetchone()
+            return row["c"] if row else 0
+
     def send_otp(self, email: str) -> str:
         """Generate and store OTP. Returns the code (for sending)."""
+        # Rate limiting
+        count = self._count_recent_otp(email)
+        if count >= _OTP_MAX_PER_HOUR:
+            logger.warning("OTP rate limit exceeded for %s", email)
+            raise ValueError(f"Забагато запитів. Спробуйте через годину. (ліміт: {_OTP_MAX_PER_HOUR}/год)")
+        
         code = f"{secrets.randbelow(1000000):06d}"
         code_hash = _hash_code(code)
         expires = (datetime.now(timezone.utc) + timedelta(minutes=_OTP_TTL_MINUTES)).isoformat()
