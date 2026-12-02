@@ -237,6 +237,32 @@ class AuthFlow:
             conn.execute("DELETE FROM recovery_codes")
         logger.info("Reset to uninitialized state")
 
+    def send_test_email(self, master_password: str) -> bool:
+        """Send test email to admin. Returns True on success."""
+        from core.mailer import send_test_email, MailerError
+        
+        config = self.get_smtp_config()
+        if not config:
+            raise ValueError("SMTP не налаштовано")
+        
+        smtp_password = self.get_smtp_password(master_password)
+        if not smtp_password:
+            raise ValueError("Не вдалося розшифрувати SMTP пароль")
+        
+        admin_email = self.get_admin_email()
+        try:
+            send_test_email(
+                smtp_host=config["host"],
+                smtp_port=config["port"],
+                smtp_user=config["user"],
+                smtp_password=smtp_password,
+                to_address=admin_email,
+            )
+            return True
+        except MailerError as e:
+            logger.error("Test email failed: %s", e)
+            raise
+
     def get_smtp_config(self) -> dict[str, Any] | None:
         """Get SMTP configuration."""
         with get_connection(self.db_path) as conn:

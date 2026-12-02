@@ -279,6 +279,13 @@ class SetupWizard(QDialog):
                 smtp_port=self._data["smtp_port"],
                 smtp_password=self._data["smtp_pwd"],
             )
+            # Send test email
+            try:
+                auth.send_test_email(self._data["master"])
+                self._email_sent = True
+            except Exception as e:
+                self._email_sent = False
+                self._email_error = str(e)
             self._show_step3()
         except Exception as e:
             QMessageBox.critical(self, "Помилка", str(e))
@@ -286,7 +293,11 @@ class SetupWizard(QDialog):
     def _show_step3(self):
         self._step = 2
         self.title.setText("Коди відновлення")
-        self.desc.setText("Збережіть ці коди! Вони показуються один раз.")
+        if getattr(self, "_email_sent", False):
+            self.desc.setText("✅ Тестовий лист надіслано! Збережіть коди відновлення.")
+        else:
+            err = getattr(self, "_email_error", "невідома помилка")
+            self.desc.setText(f"⚠️ Лист не надіслано: {err}\nЗбережіть коди відновлення.")
         self.admin_email.hide()
         self.admin_pwd.hide()
         self.admin_pwd2.hide()
