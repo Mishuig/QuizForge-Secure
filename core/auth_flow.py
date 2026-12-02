@@ -1,0 +1,235 @@
+"""
+Authentication flow for QuizForge Security Mod.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import secrets
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from core.db_schema import get_connection, init_db
+
+logger = logging.getLogger(__name__)
+
+_ITERATIONS = 200_000
+_SALT_LEN = 16
+_RECOVERY_COUNT = 8
+_OTP_TTL_MINUTES = 10
+
+
+def _hash_password(password: str, salt: bytes) -> str:
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, _ITERATIONS)
+    return salt.hex() + ":" + dk.hex()
+
+
+def _verify_hash(password: str, stored: str) -> bool:
+    if not stored or ":" not in stored:
+        return False
+    salt_hex, _ = stored.split(":", 1)
+    try:
+        salt = bytes.fromhex(salt_hex)
+    except ValueError:
+        return False
+    expected = _hash_password(password, salt)
+    return hmac.compare_digest(expected, stored)
+
+
+def _hash_code(code: str) -> str:
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+class AuthFlow:
+    """Main authentication flow."""
+
+    def __init__(self, db_path: Path):
+        self.db_path = db_path
+        init_db(db_path)
+
+    def is_initialized(self) -> bool:
+        """Check if master admin exists."""
+        with get_connection(self.db_path) as conn:
+            row = conn.execute("SELECT id FROM master_config WHERE id = 1").fetchone()
+            return row is not None
+
+    def initialize(
+        self,
+        master_password: str,
+        admin_email: str,
+        admin_password: str,
+        smtp_host: str,
+        smtp_port: int,
+        smtp_password: str,
+        smtp_user: str | None = None,
+    ) -> list[str]:
+        """
+        First-time setup. Returns recovery codes.
+        """
+        if self.is_initialized():
+            raise ValueError("Already initialized")
+
+        now = datetime.now(timezone.utc).isoformat()
+        master_hash = _hash_password(master_password, secrets.token_bytes(_SALT_LEN))
+        admin_hash = _hash_password(admin_password, secrets.token_bytes(_SALT_LEN))
+        smtp_enc = _hash_password(smtp_password, secrets.token_bytes(_SALT_LEN))
+
+        codes = [secrets.token_hex(4).upper() for _ in range(_RECOVERY_COUNT)]
+
+        with get_connection(self.db_path) as conn:
+            conn.execute(
+                """INSERT INTO master_config 
+                   (id, master_hash, admin_email, admin_password_hash, 
+                    smtp_host, smtp_port, smtp_user, smtp_password_encrypted, 
+                    created_at, updated_at)
+                   VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (master_hash, admin_email.lower(), admin_hash,
+                 smtp_host, smtp_port, smtp_user or admin_email,
+                 smtp_enc, now, now),
+            )
+            for code in codes:
+                conn.execute(
+                    "INSERT INTO recovery_codes (code_hash, created_at) VALUES (?, ?)",
+                    (_hash_code(code), now),
+                )
+
+        logger.info("Initialized with admin: %s", admin_email)
+        return codes
+
+    def get_admin_email(self) -> str | None:
+        """Get admin email."""
+        with get_connection(self.db_path) as conn:
+            row = conn.execute("SELECT admin_email FROM master_config WHERE id = 1").fetchone()
+            return row["admin_email"] if row else None
+
+    def lookup_email(self, email: str) -> str | None:
+        """
+        Lookup email role.
+        Returns: 'admin', 'user', or None.
+        """
+        email = email.lower().strip()
+        with get_connection(self.db_path) as conn:
+            # Check admin
+            row = conn.execute(
+                "SELECT admin_email FROM master_config WHERE admin_email = ?",
+                (email,),
+            ).fetchone()
+            if row:
+                return "admin"
+            # Check users
+            row = conn.execute(
+                "SELECT role FROM users WHERE email = ?",
+                (email,),
+            ).fetchone()
+            if row:
+                return row["role"]
+        return None
+
+    def verify_admin(self, password: str) -> bool:
+        """Verify admin password."""
+        with get_connection(self.db_path) as conn:
+            row = conn.execute("SELECT admin_password_hash FROM master_config WHERE id = 1").fetchone()
+            if not row:
+                return False
+            return _verify_hash(password, row["admin_password_hash"])
+
+    def verify_master(self, password: str) -> bool:
+        """Verify master password."""
+        with get_connection(self.db_path) as conn:
+            row = conn.execute("SELECT master_hash FROM master_config WHERE id = 1").fetchone()
+            if not row:
+                return False
+            return _verify_hash(password, row["master_hash"])
+
+    def use_recovery_code(self, code: str) -> bool:
+        """Use recovery code (one-time)."""
+        code_hash = _hash_code(code.strip().upper())
+        with get_connection(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT id FROM recovery_codes WHERE code_hash = ? AND used = 0",
+                (code_hash,),
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute("UPDATE recovery_codes SET used = 1 WHERE id = ?", (row["id"],))
+            return True
+
+    def change_admin_password(self, new_password: str) -> None:
+        """Change admin password."""
+        now = datetime.now(timezone.utc).isoformat()
+        pwd_hash = _hash_password(new_password, secrets.token_bytes(_SALT_LEN))
+        with get_connection(self.db_path) as conn:
+            conn.execute(
+                "UPDATE master_config SET admin_password_hash = ?, updated_at = ? WHERE id = 1",
+                (pwd_hash, now),
+            )
+
+    def change_admin_email(self, new_email: str) -> None:
+        """Change admin email."""
+        now = datetime.now(timezone.utc).isoformat()
+        with get_connection(self.db_path) as conn:
+            conn.execute(
+                "UPDATE master_config SET admin_email = ?, updated_at = ? WHERE id = 1",
+                (new_email.lower(), now),
+            )
+
+    def reset_all(self) -> None:
+        """Delete admin and reset to first-run state."""
+        with get_connection(self.db_path) as conn:
+            conn.execute("DELETE FROM master_config")
+            conn.execute("DELETE FROM recovery_codes")
+        logger.info("Reset to uninitialized state")
+
+    def get_smtp_config(self) -> dict[str, Any] | None:
+        """Get SMTP configuration."""
+        with get_connection(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT smtp_host, smtp_port, smtp_user FROM master_config WHERE id = 1"
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "host": row["smtp_host"],
+                "port": row["smtp_port"],
+                "user": row["smtp_user"],
+            }
+
+    def create_user(self, email: str, full_name: str = "", created_by: str = "") -> int:
+        """Create a user (for tests)."""
+        now = datetime.now(timezone.utc).isoformat()
+        with get_connection(self.db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO users (email, full_name, role, created_by, created_at) VALUES (?, ?, 'user', ?, ?)",
+                (email.lower(), full_name, created_by, now),
+            )
+            return cursor.lastrowid
+
+    def send_otp(self, email: str) -> str:
+        """Generate and store OTP. Returns the code (for sending)."""
+        code = f"{secrets.randbelow(1000000):06d}"
+        code_hash = _hash_code(code)
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=_OTP_TTL_MINUTES)).isoformat()
+        with get_connection(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO otp_codes (email, code_hash, expires_at) VALUES (?, ?, ?)",
+                (email.lower(), code_hash, expires),
+            )
+        return code
+
+    def verify_otp(self, email: str, code: str) -> bool:
+        """Verify OTP code."""
+        code_hash = _hash_code(code.strip())
+        now = datetime.now(timezone.utc).isoformat()
+        with get_connection(self.db_path) as conn:
+            row = conn.execute(
+                """SELECT id FROM otp_codes 
+                   WHERE email = ? AND code_hash = ? AND used = 0 AND expires_at > ?""",
+                (email.lower(), code_hash, now),
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute("UPDATE otp_codes SET used = 1 WHERE id = ?", (row["id"],))
+            return True
