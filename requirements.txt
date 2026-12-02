@@ -1,0 +1,10 @@
+# QuizForge Security Mod dependencies
+
+# Core
+cryptography>=41.0
+
+# GUI (optional, for wizard)
+PyQt6>=6.4
+
+# Testing
+pytest>=7.0
