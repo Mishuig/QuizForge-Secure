@@ -46,3 +46,18 @@ async def test_context_manager(tmp_path):
         await db.execute("INSERT INTO users (email, role) VALUES (?, ?)", ("ctx@test.com", "user"))
         row = await db.fetchone("SELECT * FROM users WHERE email = ?", ("ctx@test.com",))
         assert row is not None
+
+
+@pytest.mark.asyncio
+async def test_indexes_created(tmp_path):
+    """Verify indexes are created."""
+    db = AsyncDB(tmp_path / "test.db")
+    await db.connect()
+    rows = await db.fetchall(
+        "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%'"
+    )
+    index_names = [r["name"] for r in rows]
+    assert "idx_users_email" in index_names
+    assert "idx_otp_email" in index_names
+    assert "idx_recovery_hash" in index_names
+    await db.close()
