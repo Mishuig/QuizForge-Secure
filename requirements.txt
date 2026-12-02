@@ -9,3 +9,4 @@ PyQt6>=6.4
 # Testing
 pytest>=7.0
 pytest-asyncio
+aiosqlite>=0.19
