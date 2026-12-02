@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import smtplib
+import socket
 import ssl
 from email.mime.text import MIMEText
 from email.utils import formataddr
@@ -61,6 +62,9 @@ def send_email(
             except Exception:
                 pass
 
+    except socket.timeout:
+        logger.error("SMTP timeout")
+        raise MailerError("Час очікування вичерпано (30с). Перевірте з'єднання.")
     except smtplib.SMTPAuthenticationError as e:
         logger.error("SMTP auth failed")
         raise MailerError("Помилка автентифікації SMTP. Перевірте пароль.") from e
